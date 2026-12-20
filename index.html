@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b111c" />
+  <title>CROSSBOW WALL:FROST &amp; FIRE</title>
+  <script>window.__GAME_CONFIG__ = {"platformMode":"web","mockInDev":false};</script>
+  <style>
+    html, body {
+      margin: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      background: #0b111c;
+    }
+    body {
+      box-sizing: border-box;
+      height: 100vh;
+      height: 100dvh;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      display: grid;
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+      place-items: center;
+      background: radial-gradient(ellipse at center, #182235, #0b111c);
+    }
+    canvas {
+      display: block;
+      width: min(100%, 56.25vh);
+      width: min(100%, calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * 9 / 16));
+      height: auto;
+      aspect-ratio: 9 / 16;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas" width="360" height="640"></canvas>
+  <script type="module">
+    import { startGame } from './src/main.js';
+    window.__GAME_CONFIG__ ??= { mockInDev: false };
+    startGame();
+  </script>
+</body>
+</html>
