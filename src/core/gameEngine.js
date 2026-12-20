@@ -20,6 +20,21 @@ import { angleFromPoint, clampAimAngle, computePlayerStats } from './combatMath.
 
 // 所有领主使用相同的初始蓄力值，按各自的施法间隔消耗。
 const BOSS_ABILITY_CHARGE = 6.5;
+const GAIT_STRIDE = {
+  scurry: 20, gallop: 34, crawl: 24, march: 26, heavy_march: 32, glide_fly: 38,
+};
+const DUST_COLORS = {
+  ice_golem: '#cceeff', boss_frost_hammer: '#cceeff', boss_frost_giant: '#cceeff',
+  magma_knight: '#b08a7a', boss_magma_beast: '#b08a7a', boss_inferno: '#b08a7a',
+  frost_wolf: '#d8eaf5', iron_hound: '#c6c9cf', wolf_rider: '#ccb89a',
+};
+const ATTACK_TIMING = {
+  slash:       { windup: 0.24, strike: 0.11, recovery: 0.20, effectLife: 0.26 },
+  smash:       { windup: 0.34, strike: 0.13, recovery: 0.24, effectLife: 0.34 },
+  ram:         { windup: 0.30, strike: 0.12, recovery: 0.22, effectLife: 0.28 },
+  bite:        { windup: 0.18, strike: 0.09, recovery: 0.16, effectLife: 0.22 },
+  ranged_cast: { windup: 0.28, strike: 0.12, recovery: 0.20, effectLife: 0.32 },
+};
 const PROJECTILES = {
   bone:          { speed: 150, radius: 5,   color: '#e6e2d3' },
   fireball:      { speed: 185, radius: 7,   color: '#ff6b35' },
@@ -61,7 +76,7 @@ function lightningArc(x1, y1, x2, y2, isSkyBolt) {
   const points = boltPoints({ x: x1, y: y1 }, { x: x2, y: y2 }, isSkyBolt ? 5 : 3, Math.min(36, length * 0.18));
   const branches = [];
   if (isSkyBolt) {
-    const count = Math.random() < 0.5 ? 3 : 4;
+    const count = randomRange(0, 1) < 0.5 ? 3 : 4;
     for (let i = 0; i < count; i++) {
       const root = points[Math.floor(randomRange(4, 9)) + i * 6];
       const reach = Math.min(85, length * 0.32);
@@ -151,6 +166,7 @@ export class GameEngine {
     this.spells = [];
     this.lightningArcs = [];
     this.enemyProjectiles = [];
+    this.attackEffects = [];
     this.particles = [];
     this.spellZones = [];
     this.screenFlash = { color: '#ffffff', alpha: 0, life: 0, maxLife: 0.14 };
@@ -411,6 +427,7 @@ export class GameEngine {
     this.spells = [];
     this.lightningArcs = [];
     this.enemyProjectiles = [];
+    this.attackEffects = [];
     this.particles = [];
     this.spellZones = [];
     this.screenFlash = { color: '#ffffff', alpha: 0, life: 0, maxLife: 0.14 };
@@ -770,6 +787,19 @@ export class GameEngine {
       wallDamage: cfg.wallDamage,
       attackInterval: cfg.attackInterval,
       attackTimer: cfg.rangedStopY ? 1.2 : 0.4,
+      combatRole: cfg.combatRole || (cfg.rangedStopY ? 'ranged' : 'melee'),
+      gait: cfg.gait || (cfg.flying ? 'glide_fly' : 'march'),
+      weaponStyle: cfg.weaponStyle || (cfg.rangedStopY ? 'ranged_cast' : 'slash'),
+      swingColor: cfg.swingColor || cfg.auraColor || '#ffd166',
+      walkDist: 0,
+      stepPhase: (this.nextEntityId * 1.37) % (Math.PI * 2),
+      vx: 0,
+      hitRecoil: 0,
+      attackPhase: 'idle',
+      attackAnim: 0,
+      attackSwingTimer: 0,
+      attackDur: 0,
+      fxTimer: 0.14,
       radius: cfg.radius,
       coins: Math.round(cfg.coins * (stage?.coinScale ?? 1)),
       score: cfg.score,
@@ -843,7 +873,12 @@ export class GameEngine {
         + (target.shieldBuffTimer > 0 ? target.shieldBuffBonus : 0));
       const damage = arrow.damage * (isCrit ? stats.critMultiplier : 1) * (1 - effectiveShield);
       this.#damageMonster(target, damage, isCrit, ARROW_TYPES.normal.color);
-      this.#spawnBurst(arrow.x, arrow.y, '#f3d48c', 4);
+      if (effectiveShield > 0) {
+        this.#spawnBurst(arrow.x, arrow.y, '#e8f4ff', 6, 'spark');
+        this.#particle('flash', arrow.x, arrow.y, '#d6eeff', 0.08, { size: 5, sizeEnd: 12 });
+      } else {
+        this.#spawnBurst(arrow.x, arrow.y, '#f3d48c', 4);
+      }
       this.onSfx('hit');
     }
     this.arrows = active;
@@ -977,8 +1012,10 @@ export class GameEngine {
     const finalDmg = Math.max(1, Math.round(amount));
     monster.hp -= finalDmg;
     monster.hitFlash = 0.1;
+    const kick = isCrit ? (monster.isBoss ? 0.5 : 0.95) : (monster.isBoss ? 0.32 : 0.65);
+    monster.hitRecoil = Math.min(1, monster.hitRecoil + kick);
     this.#addFloatingText(
-      monster.x + (this.rng() - 0.5) * 10,
+      monster.x + randomRange(-5, 5),
       monster.y - monster.radius - 4,
       isCrit ? `${t(this.getLanguage(), 'crit')} ${finalDmg}` : `${finalDmg}`,
       isCrit ? '#ffd166' : color
@@ -987,6 +1024,7 @@ export class GameEngine {
 
   #updateMonsters(dt) {
     const survivors = [];
+    const walkers = [];
     for (const m of this.monsters) {
       if (m.hp <= 0) {
         this.#onMonsterKilled(m);
@@ -994,6 +1032,7 @@ export class GameEngine {
       }
 
       if (m.hitFlash > 0) m.hitFlash = Math.max(0, m.hitFlash - dt);
+      if (m.hitRecoil > 0) m.hitRecoil = Math.max(0, m.hitRecoil - dt * 6.5);
 
       if (m.shieldBuffTimer > 0) {
         m.shieldBuffTimer = Math.max(0, m.shieldBuffTimer - dt);
@@ -1035,45 +1074,164 @@ export class GameEngine {
       if (m.regenRate && m.burnTimer <= 0) this.#updateRegen(m, dt);
       if (m.burnTimer > 0) m.burnTimer = Math.max(0, m.burnTimer - dt);
 
+      const prevX = m.x;
+      const prevY = m.y;
       const stopLine = m.rangedStopY || WALL_Y - m.radius - 2;
-      if (m.y < stopLine) {
+      const atStop = m.y >= stopLine;
+      if (!atStop) {
         m.y = Math.min(stopLine, m.y + m.speed * moveScale * dt);
-        if (m.weaveAmp > 0 && moveScale > 0) {
+        if (dt > 0 && m.weaveAmp > 0 && moveScale > 0) {
           m.weavePhase += m.weaveFreq * moveScale * dt;
           m.x = Math.max(
             m.radius + 10,
             Math.min(LOGICAL_W - m.radius - 10, m.baseX + Math.sin(m.weavePhase) * m.weaveAmp)
           );
         }
-      } else {
-        // 到达悬停线后左右巡航
-        if ((m.patrol || m.type === 'boss_dragon') && moveScale > 0) {
-          m.x += m.dragonDir * m.speed * 1.15 * moveScale * dt;
-          if (m.x <= 56) {
-            m.x = 56;
-            m.dragonDir = 1;
-          } else if (m.x >= LOGICAL_W - 56) {
-            m.x = LOGICAL_W - 56;
-            m.dragonDir = -1;
-          }
+      } else if (m.patrol && m.combatRole === 'ranged' && moveScale > 0) {
+        m.x += m.dragonDir * m.speed * 1.15 * moveScale * dt;
+        if (m.x <= 56) {
+          m.x = 56;
+          m.dragonDir = 1;
+        } else if (m.x >= LOGICAL_W - 56) {
+          m.x = LOGICAL_W - 56;
+          m.dragonDir = -1;
         }
+      }
 
-        if (m.freezeTimer <= 0) {
-          m.attackTimer -= dt * (m.slowTimer > 0 ? 1 - m.slowFactor * 0.5 : 1);
-          if (m.attackTimer <= 0) {
-            m.attackTimer = m.attackInterval;
-            if (m.rangedStopY) {
-              this.#rangedAttack(m);
-            } else {
-              this.#damageWall(m.wallDamage);
-            }
-          }
-        }
+      if (m.freezeTimer <= 0) this.#updateAttack(m, dt, atStop);
+      if (dt > 0 && moveScale > 0 && m.y < stopLine && !m.isBoss && !m.flying && m.gait !== 'glide_fly') {
+        walkers.push({ m, prevX, prevY, push: 0 });
+      } else if (dt > 0) {
+        this.#updateGait(m, dt, prevX, prevY);
       }
 
       survivors.push(m);
     }
+    this.#spreadLanes(walkers, dt);
     this.monsters = survivors;
+  }
+
+  #spreadLanes(walkers, dt) {
+    // 同一帧内按原位置计算所有对的推力，密集队列也只允许每只横移 22 px/s。
+    const limit = 22 * dt;
+    for (let i = 0; i < walkers.length; i++) {
+      const a = walkers[i].m;
+      for (let j = i + 1; j < walkers.length; j++) {
+        const b = walkers[j].m;
+        const span = a.radius + b.radius;
+        const dx = a.x - b.x;
+        const overlap = span * 0.85 - Math.abs(dx);
+        if (overlap <= 0 || Math.abs(a.y - b.y) >= span * 0.9) continue;
+        const dir = Math.sign(dx) || (a.id < b.id ? -1 : 1);
+        const push = dir * Math.min(limit, overlap * 3 * dt);
+        walkers[i].push += push;
+        walkers[j].push -= push;
+      }
+    }
+    for (const { m, push, prevX, prevY } of walkers) {
+      if (push) {
+        const margin = m.radius + 10;
+        const dx = Math.max(-limit, Math.min(limit, push));
+        m.x = Math.max(margin, Math.min(LOGICAL_W - margin, m.x + dx));
+        m.baseX = Math.max(margin, Math.min(LOGICAL_W - margin, m.baseX + dx));
+      }
+      this.#updateGait(m, dt, prevX, prevY);
+    }
+  }
+
+  #updateGait(m, dt, prevX, prevY) {
+    const moved = Math.hypot(m.x - prevX, m.y - prevY);
+    m.vx = moved ? Math.max(-120, Math.min(120, (m.x - prevX) / dt)) : m.vx * Math.exp(-12 * dt);
+    if (moved > 0) {
+      const stride = GAIT_STRIDE[m.gait] || 26;
+      const stepLen = stride / 2;
+      const prevWalkDist = m.walkDist;
+      m.walkDist += moved;
+      m.stepPhase += moved / stride * Math.PI * 2;
+      const step = Math.floor(m.walkDist / stepLen);
+      if (!m.flying && m.gait !== 'glide_fly' && step > Math.floor(prevWalkDist / stepLen)) {
+        this.#footfall(m, step % 2 ? 1 : -1);
+      }
+    }
+
+    if (m.freezeTimer > 0) return;
+    const fuse = m.type === 'siege_sapper';
+    const inferno = m.type === 'boss_inferno';
+    if (!fuse && !inferno && m.type !== 'ember_imp' && m.type !== 'drake_wyvern') return;
+    m.fxTimer -= dt;
+    if (m.fxTimer > 0) return;
+    if (fuse) {
+      const color = randomRange(0, 1) < 0.5 ? '#ffd166' : '#ff7b24';
+      this.#particle('spark', m.x + m.radius * 0.35, m.y - m.radius * 0.55, color, randomRange(0.18, 0.3), {
+        vx: randomRange(-16, 16), vy: randomRange(-38, -18), size: 1.6, sizeEnd: 0.2,
+      });
+      m.fxTimer = randomRange(0.09, 0.16);
+    } else {
+      const x = m.x + m.radius * randomRange(-0.85, 0.85);
+      const color = randomRange(0, 1) < 0.7 ? '#ff7b35' : '#ffd166';
+      this.#particle('spark', x, m.y - m.radius * 0.7, color, randomRange(0.25, 0.45), {
+        vx: randomRange(-12, 12) - m.vx * 0.2, vy: randomRange(-30, -12), gravity: -40,
+        size: inferno ? 2.4 : 1.7, sizeEnd: 0.2,
+      });
+      m.fxTimer = inferno ? randomRange(0.07, 0.13) : randomRange(0.11, 0.2);
+    }
+  }
+
+  #footfall(m, side) {
+    const heavy = m.gait === 'heavy_march';
+    const gallop = m.gait === 'gallop';
+    const color = DUST_COLORS[m.type] || (heavy ? '#cbb89d' : '#b8a68e');
+    const size = heavy ? (m.isBoss ? 8 : 6) : gallop ? 4.5 : 3.5;
+    const x = m.x + side * m.radius * 0.38;
+    const y = m.y + m.radius * 0.72;
+    for (let i = 0; i < (heavy || gallop ? 2 : 1); i++) {
+      this.#particle('dust', x, y, color, randomRange(0.24, 0.4), {
+        vx: side * (i ? -1 : 1) * randomRange(10, 30), vy: gallop ? randomRange(-42, -26) : randomRange(-16, -6),
+        drag: 2.5, size, sizeEnd: size * randomRange(1.8, 2.6),
+      });
+    }
+  }
+
+  #updateAttack(m, dt, atStop) {
+    const timing = ATTACK_TIMING[m.weaponStyle];
+    if (m.attackPhase === 'strike' || m.attackPhase === 'recovery') {
+      m.attackSwingTimer -= dt;
+      m.attackAnim = Math.max(0, Math.min(1, 1 - m.attackSwingTimer / m.attackDur));
+      if (m.attackSwingTimer <= 1e-9) {
+        m.attackPhase = m.attackPhase === 'strike' ? 'recovery' : 'idle';
+        m.attackDur = m.attackPhase === 'recovery' ? timing.recovery : 0;
+        m.attackSwingTimer = m.attackDur;
+        m.attackAnim = 0;
+      }
+    }
+
+    if (!atStop) return;
+    // 前摇只读取剩余冷却时间，不改变命中帧。
+    m.attackTimer -= dt * (m.slowTimer > 0 ? 1 - m.slowFactor * 0.5 : 1);
+    if (m.attackTimer <= 0) {
+      m.attackTimer = m.attackInterval;
+      if (m.rangedStopY) this.#rangedAttack(m);
+      else this.#damageWall(m.wallDamage);
+      m.attackPhase = 'strike';
+      m.attackDur = timing.strike;
+      m.attackSwingTimer = timing.strike;
+      m.attackAnim = 0;
+      this.#spawnAttackEffect(m);
+    } else if (m.attackPhase === 'idle' || m.attackPhase === 'windup') {
+      const windup = Math.min(timing.windup, m.attackInterval * 0.45);
+      m.attackPhase = m.attackTimer <= windup ? 'windup' : 'idle';
+      m.attackAnim = Math.max(0, 1 - m.attackTimer / windup);
+    }
+  }
+
+  #spawnAttackEffect(m, style = m.weaponStyle, x = m.x, y = m.rangedStopY ? m.y + m.radius * 0.55 : WALL_Y - 2) {
+    const life = ATTACK_TIMING[style].effectLife;
+    if (this.attackEffects.length >= 40) this.attackEffects.shift();
+    this.attackEffects.push({
+      id: this.nextEntityId++, style, x, y, radius: m.radius * (m.isBoss ? 1.45 : 1.35),
+      color: m.swingColor || m.auraColor || '#ffd166', isBoss: m.isBoss,
+      dir: m.id % 2 === 0 ? 1 : -1, life, maxLife: life,
+    });
   }
 
   #summonGuards(m, types, spacing = 42, offsetY = 12) {
@@ -1150,7 +1308,15 @@ export class GameEngine {
     switch (m.type) {
       case 'boss_rock_chief':
       case 'boss_frost_hammer':
-        if (m.y < WALL_Y - m.radius - 2) this.#spawnEnemyProjectile(m);
+      case 'boss_frost_giant':
+        if (m.y < WALL_Y - m.radius - 2) {
+          this.#spawnEnemyProjectile(m);
+          this.#spawnAttackEffect(m, 'ranged_cast', m.x, m.y + m.radius * (m.type === 'boss_frost_giant' ? 0.5 : 0.4));
+        }
+        break;
+      case 'boss_inferno':
+        this.#rangedAttack(m);
+        this.#spawnAttackEffect(m, 'ranged_cast', m.x, m.y + m.radius * 0.2);
         break;
       case 'boss_lich':
         this.#grantShieldBuff(m, 0.32, 4, '白骨护盾!');
@@ -1158,14 +1324,17 @@ export class GameEngine {
       case 'boss_iron_golem':
         this.#grantShieldBuff(m, 0.25, 3.5, '钢铁壁垒!');
         this.#spawnEnemyProjectile(m);
+        this.#spawnAttackEffect(m, 'ranged_cast', m.x, m.y + m.radius * 0.4);
         break;
       case 'boss_abyss_lord':
         this.#blinkBoss(m, m.auraColor);
         this.#spawnEnemyProjectile(m);
         break;
       case 'boss_obsidian_knight':
-        if (m.waveReady) this.#spawnEnemyProjectile(m);
-        else this.#grantShieldBuff(m, 0.28, 3.5, '黑曜圣盾!');
+        if (m.waveReady) {
+          this.#spawnEnemyProjectile(m);
+          this.#spawnAttackEffect(m, 'ranged_cast', m.x, m.y + m.radius * 0.4);
+        } else this.#grantShieldBuff(m, 0.28, 3.5, '黑曜圣盾!');
         m.waveReady = !m.waveReady;
         break;
     }
@@ -1404,7 +1573,7 @@ export class GameEngine {
     const spark = kind === 'spark';
     const shard = kind === 'shard';
     for (let i = 0; i < count; i++) {
-      const a = (i + Math.random()) * Math.PI * 2 / count;
+      const a = (i + randomRange(0, 1)) * Math.PI * 2 / count;
       const speed = spark ? randomRange(165, 390) : shard ? randomRange(95, 235) : randomRange(35, 125);
       this.#particle(kind, x, y, color, shard ? randomRange(0.55, 0.9) : randomRange(0.35, 0.6), {
         vx: Math.cos(a) * speed, vy: Math.sin(a) * speed - (shard ? 55 : 0),
@@ -1433,6 +1602,8 @@ export class GameEngine {
   }
 
   #updateEffects(dt) {
+    for (const fx of this.attackEffects) fx.life -= dt;
+    this.attackEffects = this.attackEffects.filter(fx => fx.life > 1e-9);
     this.screenFlash.life = Math.max(0, this.screenFlash.life - dt);
     for (const zone of this.spellZones) {
       const tick = Math.ceil(zone.life * 4);

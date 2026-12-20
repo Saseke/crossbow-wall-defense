@@ -59,6 +59,101 @@ const BUTTONS = {
   muted: ['#384352', '#212936', '#151d27'],
 };
 
+function gaitPose(m, flying, idlePhase) {
+  const pose = { hopY: 0, swayX: 0, rot: 0, sx: 1, sy: 1 };
+  if (m.freezeTimer > 0) return pose;
+  if (!flying && m.y >= (m.rangedStopY || WALL_Y - m.radius - 2)) {
+    const breath = Math.sin(idlePhase);
+    pose.sx -= breath * 0.02;
+    pose.sy += breath * 0.03;
+    return pose;
+  }
+
+  const sp = m.stepPhase || 0;
+  const step = Math.sin(sp);
+  switch (m.gait || (flying ? 'glide_fly' : 'march')) {
+    case 'scurry':
+      pose.hopY = -Math.abs(step) * 5;
+      pose.rot = step * 0.11;
+      pose.sx += (0.5 - Math.abs(step)) * 0.12;
+      pose.sy = 1 / pose.sx;
+      break;
+    case 'gallop': {
+      const hop = Math.max(0, step);
+      pose.hopY = -hop * 7.5;
+      pose.rot = Math.cos(sp) * 0.10;
+      pose.sx -= hop * 0.08;
+      pose.sy += hop * 0.11;
+      break;
+    }
+    case 'crawl': {
+      const belly = Math.sin(sp * 2);
+      pose.hopY = -Math.abs(step) * 1.8;
+      pose.swayX = step * 2.6;
+      pose.rot = step * 0.13;
+      pose.sx += belly * 0.09;
+      pose.sy -= belly * 0.07;
+      break;
+    }
+    case 'march': {
+      const bounce = Math.cos(sp * 2) * 0.04;
+      pose.hopY = -Math.abs(step) * 3.5;
+      pose.rot = step * 0.065;
+      pose.sx += bounce;
+      pose.sy -= bounce;
+      break;
+    }
+    case 'heavy_march': {
+      const stomp = Math.abs(step) ** 0.72;
+      const land = Math.max(0, 1 - stomp * 2.2);
+      pose.hopY = -stomp * (m.isBoss ? 5.2 : 4.2);
+      pose.rot = step * (m.isBoss ? 0.055 : 0.075);
+      pose.sx += land * 0.09;
+      pose.sy -= land * 0.075;
+      break;
+    }
+    case 'glide_fly': {
+      const flap = Math.sin(idlePhase + sp * 0.5);
+      pose.hopY = m.isBoss ? flap * 4.8 - 5 : flap * 4 - 4;
+      pose.rot = flap * 0.04;
+      pose.sx += flap * 0.09;
+      pose.sy -= flap * 0.085;
+      break;
+    }
+  }
+  return pose;
+}
+
+function attackPose(m) {
+  const pose = { y: 0, rot: 0, sx: 1, sy: 1 };
+  const p = m.attackAnim || 0;
+  const dir = m.id % 2 === 0 ? 1 : -1;
+  const slash = m.weaponStyle === 'slash';
+  const smash = m.weaponStyle === 'smash';
+  const ram = m.weaponStyle === 'ram';
+  if (m.attackPhase === 'windup') {
+    pose.y = -p * (smash ? 9 : ram ? 7 : 5);
+    pose.rot = -p * dir * (slash ? 0.24 : smash ? 0.2 : 0.1);
+    pose.sx -= p * 0.07;
+    pose.sy += p * 0.08;
+  } else if (m.attackPhase === 'strike' || m.attackPhase === 'recovery') {
+    // 从挥击末帧的位移与倾角连续回正。
+    const striking = m.attackPhase === 'strike';
+    const snap = striking ? 1 - p : 0;
+    const settle = striking ? 1 : (1 - p) ** 2;
+    if (m.weaponStyle === 'ranged_cast') {
+      pose.y = -4 * snap;
+      pose.sx = pose.sy = 1 + snap * 0.12;
+    } else {
+      pose.y = (m.isBoss ? 14 : 11) * (0.7 * settle + 0.3 * snap);
+      pose.sx += snap * 0.11;
+      pose.sy -= snap * 0.09;
+    }
+    pose.rot = dir * (slash ? 0.28 : smash ? 0.18 : 0.08) * (0.8 * settle + 0.2 * snap);
+  }
+  return pose;
+}
+
 function gradient(ctx, y, h, colors) {
   const g = ctx.createLinearGradient(0, y, 0, y + h);
   colors.forEach((color, i) => g.addColorStop(i / (colors.length - 1), color));
@@ -674,22 +769,36 @@ export class Renderer {
   #drawMonster(ctx, m, time) {
     const img = getAsset(m.type);
     const [w, h] = SIZES[m.type] || [46, 46];
-    const flying = Boolean(m.flying || m.type === 'bat' || m.type === 'boss_dragon');
+    const flying = Boolean(m.flying || m.gait === 'glide_fly' || m.type === 'bat' || m.type === 'boss_dragon');
     const frozen = m.freezeTimer > 0;
-    const phase = time * (m.isBoss ? 5 : flying ? 15 : 9) + m.id * 2.4;
-    const pulse = frozen ? 0 : Math.sin(phase);
-    const bob = flying ? pulse * 3 : -Math.abs(pulse) * 2;
+    const idlePhase = time * (m.isBoss ? 4 : flying ? 11 : 5) + m.id * 2.4;
+    const gait = gaitPose(m, flying, idlePhase);
+    const attack = attackPose(m);
+    const tilt = frozen ? 0 : Math.max(-0.22, Math.min(0.22, (m.vx || 0) * (flying ? 0.0032 : 0.0019)));
+    const recoil = m.hitRecoil || 0;
+    const bob = gait.hopY + attack.y - recoil * (m.isBoss ? 3.5 : 5.5);
+    const lift = Math.max(0, -(gait.hopY + (flying ? 0 : attack.y * 0.35)));
+    const shadowScale = Math.max(0.55, 1 - lift * (flying ? 0.024 : 0.032));
 
     ctx.save();
     ctx.translate(m.x, m.y);
     ctx.save();
-    ctx.translate(0, h * (flying ? 0.35 : 0.44));
+    ctx.translate(0, h * 0.44);
     ctx.scale(1, 0.31);
-    glow(ctx, 0, 0, w * 0.53, 'rgba(4,7,14,0.85)');
     if (m.isBoss) this.#drawBossAura(ctx, m, w, time);
+    ctx.scale(shadowScale, shadowScale);
+    ctx.globalAlpha *= Math.max(0.32, 0.85 - lift * 0.03);
+    glow(ctx, 0, 0, w * 0.53, '#04070e');
     ctx.restore();
 
-    ctx.translate(0, bob);
+    ctx.translate(gait.swayX, bob);
+    if (!frozen && m.weaponStyle === 'ranged_cast' && m.attackPhase === 'windup') {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha *= (0.28 + 0.5 * m.attackAnim) * (0.9 + 0.1 * Math.sin(time * 24));
+      glow(ctx, 0, h * 0.12, h * 0.8, m.swingColor);
+      ctx.restore();
+    }
     if (m.slowTimer > 0 || frozen) {
       glow(ctx, 0, 0, h * 0.78, '#59dfff');
       ctx.beginPath();
@@ -699,8 +808,11 @@ export class Renderer {
       ctx.stroke();
     }
     ctx.save();
-    if (flying) ctx.scale(1 + pulse * 0.095, 1 - pulse * 0.1);
-    else ctx.rotate(pulse * 0.055);
+    const pivotY = h * 0.42;
+    ctx.translate(0, pivotY);
+    ctx.rotate(gait.rot + tilt + attack.rot);
+    ctx.scale(gait.sx * attack.sx * (1 + recoil * 0.085), gait.sy * attack.sy * (1 - recoil * 0.07));
+    ctx.translate(0, -pivotY);
     if (img) {
       ctx.drawImage(img, -w / 2, -h / 2, w, h);
       if (m.hitFlash > 0) {
@@ -947,13 +1059,134 @@ export class Renderer {
     ctx.restore();
   }
 
+  #drawAttackEffect(ctx, fx) {
+    const fade = Math.max(0, fx.life / fx.maxLife);
+    const t = 1 - fade;
+    const { color, radius: r } = fx;
+    const edge = '#fffdf2';
+    // 以攻击半径为单位，普通怪与领主共用同一套轮廓。
+    ctx.save();
+    ctx.translate(fx.x, fx.y);
+    ctx.scale(r, r);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha *= fade;
+    ctx.lineJoin = 'round';
+    const ring = (radius, ink, width) => {
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.lineWidth = width;
+      ctx.strokeStyle = ink;
+      ctx.stroke();
+    };
+
+    switch (fx.style) {
+      case 'slash': {
+        const sweep = 1 - fade ** 3;
+        ctx.scale(fx.dir, 1);
+        ctx.rotate(-0.38 + sweep * 0.56);
+        ctx.translate(-0.42 + sweep * 0.86, -0.1);
+        const blade = ctx.createLinearGradient(-1.45, 0, 1.2, 0);
+        blade.addColorStop(0, 'rgba(0,0,0,0)');
+        blade.addColorStop(0.45 + t * 0.4, color);
+        blade.addColorStop(1, edge);
+        ctx.beginPath();
+        ctx.moveTo(-1.45, -0.68);
+        ctx.bezierCurveTo(-0.86, 0.26, 0.55, 0.66, 1.2, -0.45);
+        ctx.bezierCurveTo(0.2, 0.22, -0.86, -0.04, -1.45, -0.68);
+        ctx.fillStyle = blade;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(-0.96 + t * 1.4, 0.02 + t * 0.14);
+        ctx.quadraticCurveTo(0.42, 0.61 - t * 0.3, 1.2, -0.45);
+        ctx.strokeStyle = edge;
+        ctx.lineWidth = 0.055;
+        ctx.stroke();
+        glow(ctx, 0.85, -0.12, 0.46, color);
+        break;
+      }
+      case 'smash': {
+        if (t < 0.35) {
+          glow(ctx, 0, 0, 0.9 * (1 - t / 0.35), color);
+          glow(ctx, 0, 0, 0.44 * (1 - t / 0.35), edge);
+        }
+        ctx.scale(1, 0.42);
+        const wave = 0.36 + 1.4 * (1 - fade ** 2);
+        ring(wave, color, 0.12 * fade + 0.025);
+        ring(wave * 0.78, edge, 0.045);
+        ctx.rotate(fx.dir * 0.22);
+        for (let i = 0; i < 10; i++) {
+          const length = (0.65 + 0.5 * wave) * (0.9 + 0.22 * Math.sin(i * 17));
+          const kink = i % 2 ? 0.13 : -0.13;
+          polygon(ctx, [0.1, 0, length * 0.49, kink, length * 0.58, 0, length, kink,
+            length * 0.54, -0.08, length * 0.46, kink - 0.09], i % 3 ? color : edge);
+          ctx.rotate(Math.PI / 5);
+        }
+        break;
+      }
+      case 'ram': {
+        ctx.scale(1 + t * 0.35, 1);
+        ctx.translate(0, t * 0.26);
+        const cone = gradient(ctx, -1.12, 1.28, ['rgba(0,0,0,0)', color, edge]);
+        polygon(ctx, [-0.52, -1.12, 0, -0.64, 0.52, -1.12, 0, 0.18], cone);
+        for (let i = 0; i < 2; i++) {
+          const w = 1.18 - i * 0.28;
+          const y = 0.14 - i * 0.32;
+          polygon(ctx, [-w, y - 0.39, 0, y - 0.16, w, y - 0.39, 0, y + 0.06], i ? edge : color);
+        }
+        glow(ctx, 0, 0.1, 0.6, color);
+        break;
+      }
+      case 'bite': {
+        const gap = 0.52 * Math.max(0, 1 - t / 0.35) ** 2;
+        if (t >= 0.28) glow(ctx, 0, 0, 0.94 * fade, edge);
+        for (const side of [-1, 1]) {
+          ctx.save();
+          ctx.scale(1, side);
+          ctx.translate(0, gap);
+          ctx.beginPath();
+          ctx.moveTo(-0.81, 0.18);
+          ctx.quadraticCurveTo(0, 0.96, 0.81, 0.18);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 0.09;
+          ctx.stroke();
+          for (const x of [-0.57, 0, 0.57]) {
+            const base = x ? 0.39 : 0.56;
+            polygon(ctx, [x - 0.15, base, x * 0.82 + side * 0.09, x ? -0.13 : 0.13,
+              x + 0.15, base], edge, color, 0.05);
+          }
+          ctx.restore();
+        }
+        break;
+      }
+      case 'ranged_cast': {
+        const pulse = 0.48 + (1 - fade ** 2) * 0.86;
+        glow(ctx, 0, 0, 1.18, color);
+        ring(pulse, color, 0.09);
+        ring(pulse * 0.84, edge, 0.035);
+        ctx.rotate(fx.dir * t * 0.8);
+        const d = pulse * 0.8;
+        polygon(ctx, [0, -d, d, 0, 0, d, -d, 0], 'transparent', color, 0.07);
+        for (let i = 0; i < 4; i++) {
+          polygon(ctx, [-0.09, 0, 0, -pulse * 1.3, 0.09, 0], edge);
+          ctx.rotate(Math.PI / 2);
+        }
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
   #drawParticle(ctx, p) {
     const fade = p.life / p.maxLife;
     const r = p.size * fade + p.sizeEnd * (1 - fade);
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.globalAlpha *= fade;
-    if (p.kind === 'smoke') {
+    if (p.kind === 'dust') {
+      ctx.scale(1, 0.58);
+      ctx.globalAlpha *= 0.55;
+      glow(ctx, 0, 0, r, p.color);
+    } else if (p.kind === 'smoke') {
       glow(ctx, 0, 0, r, p.color);
     } else if (p.kind === 'dot') {
       box(ctx, -r / 2, -r / 2, r, r, r / 2, p.color);
@@ -1071,12 +1304,15 @@ export class Renderer {
     ctx.save();
     if (e.screenShake > 0 && e.scene === 'playing') {
       const amp = Math.min(6, e.screenShake * 16);
-      ctx.translate((Math.random() - 0.5) * amp, (Math.random() - 0.5) * amp);
+      ctx.translate(Math.sin(e.time * 119) * amp * 0.5, Math.cos(e.time * 151) * amp * 0.5);
     }
     this.#drawLandscape(ctx, e.getActiveMapKey());
     for (const zone of e.spellZones) this.#drawZone(ctx, zone);
     this.#drawWall(ctx, e.time, e.wallHp / e.maxWallHp, e.wallHitFlash);
-    for (const m of e.monsters) this.#drawMonster(ctx, m, e.time);
+    for (const p of e.particles) if (p.kind === 'dust') this.#drawParticle(ctx, p);
+    const sortedMonsters = [...e.monsters].sort((a, b) => a.y - b.y);
+    for (const m of sortedMonsters) this.#drawMonster(ctx, m, e.time);
+    for (const fx of e.attackEffects) this.#drawAttackEffect(ctx, fx);
     for (const p of e.enemyProjectiles) this.#drawEnemyProjectile(ctx, p, e.time);
     for (const a of e.arrows) {
       const type = ARROW_TYPES[a.type];
@@ -1092,7 +1328,7 @@ export class Renderer {
     for (const p of e.particles) if (p.kind === 'smoke') this.#drawParticle(ctx, p);
     for (const spell of e.spells) this.#drawSpell(ctx, spell, e.time);
     for (const arc of e.lightningArcs) this.#drawLightning(ctx, arc);
-    for (const p of e.particles) if (p.kind !== 'smoke') this.#drawParticle(ctx, p);
+    for (const p of e.particles) if (p.kind !== 'smoke' && p.kind !== 'dust') this.#drawParticle(ctx, p);
     this.#drawTurret(ctx, e.aimAngle, e.recoil, e.scene === 'playing');
     for (const t of e.floatingTexts) {
       ctx.globalAlpha = Math.min(1, 2 * t.life / t.maxLife);
